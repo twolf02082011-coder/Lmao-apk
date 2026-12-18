@@ -138,7 +138,6 @@ jobs:
           import kotlin.math.min
           import kotlin.math.pow
           import kotlin.math.sin
-          import kotlin.math.sqrt
 
           private val scales = mapOf(
             "Chromatic" to listOf(0,1,2,3,4,5,6,7,8,9,10,11),
@@ -168,10 +167,8 @@ jobs:
             var bpm by remember { mutableIntStateOf(120) }
             var scaleName by remember { mutableStateOf("A Minor") }
             var isRecording by remember { mutableStateOf(false) }
-            var isPlaying by remember { mutableStateOf(false) }
             var status by remember { mutableStateOf("Ready - Import beat to start") }
 
-            var beatUri by remember { mutableStateOf<Uri?>(null) }
             var beatName by remember { mutableStateOf("No beat") }
             var beatPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
 
@@ -180,10 +177,9 @@ jobs:
             var beatVol by remember { mutableFloatStateOf(0.85f) }
             var vocalVol by remember { mutableFloatStateOf(1.0f) }
 
-            // FX rack states (Sharp T-Pain AutoTune + Master Chain)
             var tuneOn by remember { mutableStateOf(true) }
-            var retuneMs by remember { mutableFloatStateOf(2f) } // 0 = instant hard-tune
-            var formantShift by remember { mutableFloatStateOf(0f) } // -6..+6 semitones
+            var retuneMs by remember { mutableFloatStateOf(2f) }
+            var formantShift by remember { mutableFloatStateOf(0f) }
             var mixWet by remember { mutableFloatStateOf(1.0f) }
             var deEsserOn by remember { mutableStateOf(true) }
             var eqOn by remember { mutableStateOf(true) }
@@ -198,7 +194,6 @@ jobs:
 
             val pickBeat = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
               if (uri != null) {
-                beatUri = uri
                 beatName = uri.lastPathSegment?.substringAfterLast('/') ?: "beat.audio"
                 beatPlayer?.release()
                 beatPlayer = MediaPlayer().apply {
@@ -235,10 +230,7 @@ jobs:
               if (!ok) status = "Mic permission required"
             }
 
-            LaunchedEffect(Unit) {
-              askMic.launch(Manifest.permission.RECORD_AUDIO)
-            }
-
+            LaunchedEffect(Unit) { askMic.launch(Manifest.permission.RECORD_AUDIO) }
             LaunchedEffect(beatMute, beatVol) {
               val v = if (beatMute) 0f else beatVol
               beatPlayer?.setVolume(v, v)
@@ -246,28 +238,15 @@ jobs:
 
             fun startRecording() {
               val sampleRate = 44100
-              val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-              )
+              val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
               if (minBuf <= 0) return
               val outPcm = File(context.getExternalFilesDir(null), "vocal_${System.currentTimeMillis()}.pcm")
-              val record = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                max(minBuf * 2, 4096)
-              )
+              val record = AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(minBuf * 2, 4096))
               stopFlag = false
               isRecording = true
-              isPlaying = true
-              status = "Recording dry vocal (zero-nerf capture)..."
-
+              status = "Recording dry vocal..."
               beatPlayer?.seekTo(0)
               if (!beatMute) beatPlayer?.start()
-
               recThread = thread(start = true) {
                 val fos = FileOutputStream(outPcm)
                 val buf = ShortArray(1024)
@@ -300,15 +279,10 @@ jobs:
                 context.mainExecutor.execute {
                   lastPcmFile = outPcm
                   isRecording = false
-                  isPlaying = false
                   beatPlayer?.pause()
-                  status = "Captured ${outPcm.name} -> Tap Export HQ"
+                  status = "Captured ${outPcm.name} -> Tap Export WAV"
                 }
               }
-            }
-
-            fun stopRecording() {
-              stopFlag = true
             }
 
             fun renderHardTuneWav() {
@@ -317,7 +291,7 @@ jobs:
                 status = "Record a vocal take first"
                 return
               }
-              status = "Rendering sharp AutoTune + Master FX..."
+              status = "Rendering AutoTune + Master FX..."
               thread(start = true) {
                 val rawBytes = pcm.readBytes()
                 val n = rawBytes.size / 2
@@ -326,26 +300,8 @@ jobs:
                 for (i in 0 until n) dry[i] = bb.short / 32768f
 
                 val scaleSemis = scales[scaleName] ?: scales["A Minor"]!!
-                val tuned = if (tuneOn) {
-                  hardTuneBuffer(
-                    samples = dry,
-                    sampleRate = 44100,
-                    scaleSemis = scaleSemis,
-                    retuneMs = retuneMs,
-                    formantSemis = formantShift,
-                    wetMix = mixWet
-                  )
-                } else dry
-
-                val processed = applyMasterChain(
-                  samples = tuned,
-                  sampleRate = 44100,
-                  deEsser = deEsserOn,
-                  eq = eqOn,
-                  comp = compOn,
-                  reverbAmt = reverbAmt,
-                  gain = if (vocalMute) 0f else vocalVol
-                )
+                val tuned = if (tuneOn) hardTuneBuffer(dry, 44100, scaleSemis, retuneMs, formantShift, mixWet) else dry
+                val processed = applyMasterChain(tuned, 44100, deEsserOn, eqOn, compOn, reverbAmt, if (vocalMute) 0f else vocalVol)
 
                 val outWav = File(context.getExternalFilesDir(null), "master_vocal_${System.currentTimeMillis()}.wav")
                 writeWav16(outWav, 44100, processed)
@@ -356,11 +312,7 @@ jobs:
               }
             }
 
-            Column(
-              modifier = Modifier.fillMaxSize().background(bg).padding(10.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-              // Top Transport Bar (BandLab style)
+            Column(modifier = Modifier.fillMaxSize().background(bg).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
               Row(
                 modifier = Modifier.fillMaxWidth().background(panel, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -378,48 +330,60 @@ jobs:
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                   Button(
-                    onClick = { if (isRecording) stopRecording() else startRecording() },
+                    onClick = { if (isRecording) stopFlag = true else startRecording() },
                     colors = ButtonDefaults.buttonColors(containerColor = if (isRecording) Color.Red else accent)
                   ) { Text(if (isRecording) "STOP" else "REC") }
                   Button(onClick = { renderHardTuneWav() }) { Text("Export WAV") }
                 }
               }
 
-              // Multi-Track Timeline (Beat + Vocal)
-              Row(
-                modifier = Modifier.fillMaxWidth().weight(0.42f).background(panel, RoundedCornerShape(10.dp)).padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-              ) {
+              Row(modifier = Modifier.fillMaxWidth().weight(0.42f).background(panel, RoundedCornerShape(10.dp)).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(modifier = Modifier.width(175.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                   TrackHeader("01 Beat", beatName, beatMute, { beatMute = !beatMute }, beatVol, { beatVol = it }, greenTrack)
                   TrackHeader("02 Vocal FX", if (tuneOn) "HardTune ${retuneMs.toInt()}ms" else "Dry", vocalMute, { vocalMute = !vocalMute }, vocalVol, { vocalVol = it }, goldTrack)
                 }
                 Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                  WaveformClip(color = greenTrack, amp = if (beatMute) 0.05f else 0.72f, bars = FloatArray(96) { i -> (0.35f + 0.55f * abs(sin(i * 0.27))).toFloat() })
-                  WaveformClip(color = goldTrack, amp = 1f, bars = vocalWave)
+                  WaveformClip(greenTrack, if (beatMute) 0.05f else 0.72f, FloatArray(96) { i -> (0.35f + 0.55f * abs(sin(i * 0.27))).toFloat() })
+                  WaveformClip(goldTrack, 1f, vocalWave)
                 }
               }
 
-              // FX Rack (AutoTune Sharp + DeEsser + EQ3 + Comp + Reverb)
-              Row(
-                modifier = Modifier.fillMaxWidth().weight(0.58f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-              ) {
+              Row(modifier = Modifier.fillMaxWidth().weight(0.58f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FxCard("AutoTune Pro", tuneOn, { tuneOn = !tuneOn }, card, accent) {
-                  Text("Retune: ${retuneMs.toInt()} ms (0=T-Pain)", color = Color.LightGray)
+                  Text("Retune: ${retuneMs.toInt()} ms", color = Color.LightGray)
                   Slider(value = retuneMs, onValueChange = { retuneMs = it }, valueRange = 0f..120f)
                   Text("Formant: ${formantShift.toInt()} st", color = Color.LightGray)
                   Slider(value = formantShift, onValueChange = { formantShift = it }, valueRange = -6f..6f)
                   Text("Mix: ${(mixWet * 100).toInt()}%", color = Color.LightGray)
                   Slider(value = mixWet, onValueChange = { mixWet = it }, valueRange = 0f..1f)
                 }
-                FxCard("De-Esser", deEsserOn, { deEsserOn = !deEsserOn }, card, accent) {
-                  Text("Tames harsh S/T without dulling vocal", color = Color.Gray)
+                FxCard("De-Esser", deEsserOn, { deEsserOn = !deEsserOn }, card, accent) { Text("Tames S/T", color = Color.Gray) }
+                FxCard("EQ3 Master", eqOn, { eqOn = !eqOn }, card, accent) { Text("95Hz HP + Presence", color = Color.Gray) }
+                FxCard("Comp / Limiter", compOn, { compOn = !compOn }, card, accent) { Text("Ceiling -0.8dB", color = Color.Gray) }
+                FxCard("Reverb IR", reverbAmt > 0.01f, { reverbAmt = if (reverbAmt > 0.01f) 0f else 0.22f }, card, accent) {
+                  Text("Amount: ${(reverbAmt * 100).toInt()}%", color = Color.Gray)
+                  Slider(value = reverbAmt, onValueChange = { reverbAmt = it }, valueRange = 0f..0.7f)
                 }
-                FxCard("EQ3 Master", eqOn, { eqOn = !eqOn }, card, accent) {
-                  Text("Low-cut 95Hz + Presence 4.2kHz + Air", color = Color.Gray)
+              }
+
+              Text(text = lastExportPath?.let { "$status | $it" } ?: status, color = Color(0xFFA2A6B8), style = MaterialTheme.typography.bodySmall)
+            }
+          }
+
+          @Composable
+          private fun TrackHeader(title: String, sub: String, muted: Boolean, onToggleMute: () -> Unit, vol: Float, onVol: (Float) -> Unit, tagColor: Color) {
+            Column(modifier = Modifier.fillMaxWidth().weight(1f).background(Color(0xFF1B1D26), RoundedCornerShape(8.dp)).padding(6.dp), verticalArrangement = Arrangement.SpaceBetween) {
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text(title, color = tagColor, fontWeight = FontWeight.Bold)
+                TextButton(onClick = onToggleMute, contentPadding = PaddingValues(0.dp)) {
+                  Text(if (muted) "M" else "S", color = if (muted) Color.Red else Color.White)
                 }
-                FxCard("Comp / Limiter", compOn, { compOn = !compOn }, card, accent) {
-                  Text("Fast attack, transparent ceiling -0.8dB", color = Color.Gray)
-                }
-                FxCard("Reverb IR", reverbAmt > 0.
+              }
+              Text(sub, color = Color.Gray, maxLines = 1)
+              Slider(value = vol, onValueChange = onVol, valueRange = 0f..1.2f)
+            }
+          }
+
+          @Composable
+          private fun ColumnScope.WaveformClip(color: Color, amp: Float, bars: FloatArray) {
+            Canvas(modifier = Modifier.fillMaxWidth().weight(1f).background(color.copy(alpha = 0.22f
