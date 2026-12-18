@@ -1,10 +1,8 @@
 name: Build APK
-
 on:
   workflow_dispatch:
   push:
     branches: [ "main" ]
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,8 +13,115 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
-      - name: Build Debug APK
-        run: chmod +x gradlew && ./gradlew assembleDebug
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Generate minimal app & build APK
+        run: |
+          mkdir -p app/src/main/java/com/example/vocaldaw
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+            repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+            repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "LmaoVocalDaw"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+            id("com.android.application") version "8.5.2" apply false
+            id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+            id("com.android.application")
+            id("org.jetbrains.kotlin.android")
+          }
+          android {
+            namespace = "com.example.vocaldaw"
+            compileSdk = 34
+            defaultConfig {
+              applicationId = "com.example.vocaldaw"
+              minSdk = 24
+              targetSdk = 34
+              versionCode = 1
+              versionName = "0.1"
+            }
+            buildFeatures { compose = true }
+            composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+            compileOptions {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+            }
+            kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+            implementation("androidx.core:core-ktx:1.13.1")
+            implementation("androidx.activity:activity-compose:1.9.2")
+            implementation(platform("androidx.compose:compose-bom:2024.09.00"))
+            implementation("androidx.compose.ui:ui")
+            implementation("androidx.compose.material3:material3")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO" />
+            <application android:label="Vocal DAW" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/vocaldaw/MainActivity.kt
+          package com.example.vocaldaw
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.unit.dp
+
+          class MainActivity : ComponentActivity() {
+            override fun onCreate(savedInstanceState: Bundle?) {
+              super.onCreate(savedInstanceState)
+              setContent {
+                var recording by remember { mutableStateOf(false) }
+                var retune by remember { mutableFloatStateOf(0f) }
+                var mix by remember { mutableFloatStateOf(0.8f) }
+                Column(
+                  modifier = Modifier.fillMaxSize().background(Color(0xFF0E0E10)).padding(20.dp),
+                  verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                  Text("VOCAL DAW (T-PAIN TEST)", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                  Button(onClick = { recording = !recording }) {
+                    Text(if (recording) "Dừng thu" else "Bắt đầu thu")
+                  }
+                  Text("Retune Speed: ${retune.toInt()} ms", color = Color.LightGray)
+                  Slider(value = retune, onValueChange = { retune = it }, valueRange = 0f..80f)
+                  Text("Mix (Wet): ${(mix * 100).toInt()}%", color = Color.LightGray)
+                  Slider(value = mix, onValueChange = { mix = it }, valueRange = 0f..1f)
+                }
+              }
+            }
+          }
+          EOF
+
+          gradle wrapper --gradle-version 8.7 && ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: debug-apk
